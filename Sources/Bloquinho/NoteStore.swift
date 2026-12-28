@@ -7,7 +7,7 @@ struct NoteState: Codable {
     var files: [String: String] = [:]
 }
 
-/// Guarda as notas em ~/Library/Application Support/Bloquinho (uma .rtf por aba + state.json).
+/// Guarda as notas em ~/Library/Application Support/Bloquinho (uma .rtfd por aba + state.json).
 final class NoteStore {
     let dir: URL
     private var notesDir: URL { dir.appendingPathComponent("notes") }
@@ -30,18 +30,25 @@ final class NoteStore {
     }
 
     func loadText(id: String) -> NSAttributedString? {
-        guard let data = try? Data(contentsOf: noteURL(id)) else { return nil }
+        if let text = NSAttributedString(rtfdAt: noteURL(id)) { return text }
+        guard let data = try? Data(contentsOf: oldNoteURL(id)) else { return nil }
         return NSAttributedString(rtf: data, documentAttributes: nil)
     }
 
     func saveText(_ text: NSAttributedString, id: String) {
-        let data = text.rtf(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
-        try? data?.write(to: noteURL(id), options: .atomic)
+        // Com o endereço da versão anterior, as imagens que não mudaram não são gravadas de novo.
+        let url = noteURL(id)
+        let previous = FileManager.default.fileExists(atPath: url.path) ? url : nil
+        guard (try? text.writeRTFD(to: url, replacing: previous)) != nil else { return }
+        try? FileManager.default.removeItem(at: oldNoteURL(id))
     }
 
     func delete(id: String) {
         try? FileManager.default.removeItem(at: noteURL(id))
+        try? FileManager.default.removeItem(at: oldNoteURL(id))
     }
 
-    private func noteURL(_ id: String) -> URL { notesDir.appendingPathComponent("\(id).rtf") }
+    private func noteURL(_ id: String) -> URL { notesDir.appendingPathComponent("\(id).rtfd") }
+    /// Até a versão 1.3 as notas eram .rtf, que não guarda imagens.
+    private func oldNoteURL(_ id: String) -> URL { notesDir.appendingPathComponent("\(id).rtf") }
 }

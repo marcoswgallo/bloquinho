@@ -196,7 +196,8 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         let panel = NSSavePanel()
         let popup = NSPopUpButton(frame: .zero, pullsDown: false)
         popup.addItems(withTitles: Self.saveFormats.map(\.title))
-        popup.selectItem(at: fileURL?.pathExtension.lowercased() == "txt" ? 1 : 0)
+        let ext = textView.attributedString().hasImages ? "rtfd" : fileURL?.pathExtension.lowercased()
+        popup.selectItem(at: ext == "rtfd" ? 2 : ext == "txt" ? 1 : 0)
         popup.target = self
         popup.action = #selector(saveFormatChanged(_:))
         let accessory = NSStackView(views: [NSTextField(labelWithString: "Formato:"), popup])
@@ -214,9 +215,10 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         }
     }
 
-    /// RTF guarda a formatação; .txt é texto puro.
+    /// RTF guarda a formatação; .txt é texto puro; RTFD guarda a formatação e as imagens.
     private static let saveFormats: [(title: String, type: UTType)] = [
         ("RTF (com formatação)", .rtf), ("Texto puro (.txt), sem formatação", .plainText),
+        ("RTFD (com formatação e imagens)", .rtfd),
     ]
 
     @objc private func saveFormatChanged(_ popup: NSPopUpButton) {
@@ -227,11 +229,19 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         panel.nameFieldStringValue = name + "." + type.preferredFilenameExtension!
     }
 
-    /// .rtf guarda a formatação; qualquer outra extensão (.txt) é salva como texto puro.
+    /// .rtfd guarda tudo; .rtf guarda a formatação; qualquer outra extensão (.txt) é salva como texto puro.
     private func write(to url: URL) {
-        let text = textView.attributedString()
+        var text = textView.attributedString()
+        let ext = url.pathExtension.lowercased()
+        let losesImages = ext != "rtfd" && text.hasImages
+        if losesImages {
+            guard confirmSavingWithoutImages(ext) else { return }
+            text = text.withoutImages
+        }
         do {
-            if url.pathExtension.lowercased() == "rtf" {
+            if ext == "rtfd" {
+                try text.writeRTFD(to: url)
+            } else if ext == "rtf" {
                 let data = try text.data(from: NSRange(location: 0, length: text.length),
                                          documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf])
                 try data.write(to: url, options: .atomic)
@@ -239,12 +249,22 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
                 try text.string.write(to: url, atomically: true, encoding: .utf8)
             }
             fileURL = url
-            changedSinceFileSave = false
+            changedSinceFileSave = losesImages  // fechar a aba ainda perderia as imagens, então continua pedindo confirmação
             updateTitle()
             saveNow()
         } catch {
             if let window { NSAlert(error: error).beginSheetModal(for: window) }
         }
+    }
+
+    private func confirmSavingWithoutImages(_ ext: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Salvar sem as imagens?"
+        alert.informativeText = "Arquivos .\(ext) não guardam imagens. Para levar as imagens junto, use “Salvar como…” "
+            + "e escolha RTFD. Nesta aba, elas continuam."
+        alert.addButton(withTitle: "Cancelar")
+        alert.addButton(withTitle: "Salvar sem imagens")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     // MARK: Zoom
@@ -275,11 +295,11 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
 
     // MARK: Contagem (rodapé)
 
-    /// Caracteres (sem contar as quebras de linha) e palavras.
+    /// Caracteres (sem contar as quebras de linha e as imagens) e palavras.
     static func counts(_ s: String) -> (chars: Int, words: Int) {
         var words = 0
         s.enumerateSubstrings(in: s.startIndex..., options: [.byWords, .substringNotRequired]) { _, _, _, _ in words += 1 }
-        return (s.lazy.filter { !$0.isNewline }.count, words)
+        return (s.lazy.filter { !$0.isNewline && String($0) != NoteImage.placeholder }.count, words)
     }
 
     private func recount() {
@@ -304,7 +324,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
 
     private func firstLineTitle() -> String? {
         let line = textView.string.split(whereSeparator: \.isNewline).lazy
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .map { $0.replacingOccurrences(of: NoteImage.placeholder, with: "").trimmingCharacters(in: .whitespaces) }
             .first { !$0.isEmpty && $0 != NoteFormat.bullet.trimmingCharacters(in: .whitespaces) }
         guard var line else { return nil }
         if line.hasPrefix(NoteFormat.bullet) { line.removeFirst(NoteFormat.bullet.count) }
@@ -339,17 +359,47 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
     /// O "Colar" do menu de contexto também cola sem a formatação de fora (igual ao ⌘V).
     func textView(_ view: NSTextView, menu: NSMenu, for event: NSEvent, at charIndex: Int) -> NSMenu? {
         menu.items.first { $0.action == #selector(NSText.paste(_:)) }?.action = #selector(NSTextView.pasteAsPlainText(_:))
+        if let index = textView.imageIndex(at: event) {
+            let copy = NSMenuItem(title: "Copiar imagem", action: #selector(copyImage(_:)), keyEquivalent: "")
+            let save = NSMenuItem(title: "Salvar imagem…", action: #selector(saveImage(_:)), keyEquivalent: "")
+            for item in [copy, save] {
+                item.target = self
+                item.tag = index
+            }
+            menu.items.insert(contentsOf: [copy, save, .separator()], at: 0)
+        }
         return menu
+    }
+
+    @objc private func copyImage(_ sender: NSMenuItem) {
+        textView.setSelectedRange(NSRange(location: sender.tag, length: 1))
+        textView.copy(sender)
+    }
+
+    /// Salva o arquivo da imagem exatamente como entrou na nota.
+    @objc private func saveImage(_ sender: NSMenuItem) {
+        guard let window, let image = textView.image(at: sender.tag),
+              let data = image.fileWrapper?.regularFileContents else { return }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = NoteImage.fileName(image)
+        panel.beginSheetModal(for: window) { response in
+            guard response == .OK, let url = panel.url else { return }
+            do { try data.write(to: url, options: .atomic) } catch { NSAlert(error: error).beginSheetModal(for: window) }
+        }
     }
 
     // MARK: NSTextStorageDelegate
 
-    /// Todo texto que entra (colado, arrastado, aberto de arquivo) fica só com negrito e cores da paleta.
+    /// Todo texto que entra (colado, arrastado, aberto de arquivo) fica só com negrito, cores da paleta e imagens.
     func textStorage(_ textStorage: NSTextStorage, willProcessEditing editedMask: NSTextStorageEditActions,
                      range editedRange: NSRange, changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
         textStorage.enumerateAttributes(in: editedRange) { attrs, range, _ in
             textStorage.setAttributes(NoteFormat.clean(attrs), range: range)
+            if let attachment = attrs[.attachment] as? NSTextAttachment, !(attachment.attachmentCell is NoteImageCell),
+               let image = attachment.fileWrapper?.regularFileContents.flatMap(NSImage.init(data:)) {
+                attachment.attachmentCell = NoteImageCell(imageCell: image)
+            }
         }
     }
 
@@ -362,7 +412,7 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
         let alert = NSAlert()
         alert.messageText = "Fechar esta aba?"
         alert.informativeText = fileURL == nil
-            ? "O texto desta aba não foi salvo em arquivo e será apagado."
+            ? "O conteúdo desta aba não foi salvo em arquivo e será apagado."
             : "As alterações desde o último salvamento serão perdidas."
         alert.addButton(withTitle: "Cancelar")
         alert.addButton(withTitle: "Apagar").hasDestructiveAction = true
@@ -375,18 +425,137 @@ final class NoteWindowController: NSWindowController, NSWindowDelegate, NSTextVi
     }
 }
 
-/// O editor. Soltar arquivos .txt/.rtf nele abre cada um numa aba (em vez de colar o caminho no texto).
+/// O editor. Soltar arquivos .txt/.rtf/.rtfd nele abre cada um numa aba (em vez de colar o caminho no texto);
+/// imagens coladas ou soltas entram na nota.
 final class NoteTextView: NSTextView {
     var onDropFiles: (([URL]) -> Void)?
+    var pasteboard = NSPasteboard.general
+
+    /// Trecho com imagens copiado do próprio Bloquinho. Sem isso, recortar e colar perderia as imagens.
+    private static let noteType = NSPasteboard.PasteboardType("com.bloquinho.nota")
+    /// O NSTextView ainda usa o nome antigo do tipo de texto.
+    private static let oldStringType = NSPasteboard.PasteboardType("NSStringPboardType")
+
+    // MARK: Colar
+
+    /// ⌘V: imagens entram na nota; texto entra limpo.
+    override func pasteAsPlainText(_ sender: Any?) {
+        if pasteboard.availableType(from: [Self.noteType]) != nil {
+            _ = readSelection(from: pasteboard, type: Self.noteType)
+        } else if let images = NoteImage.read(from: pasteboard) {
+            insert(images, at: selectedRange())
+        } else {
+            super.pasteAsPlainText(sender)
+        }
+    }
+
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(pasteAsPlainText(_:)), NoteImage.canRead(from: pasteboard) { return true }
+        return super.validateUserInterfaceItem(item)
+    }
+
+    private func insert(_ text: NSAttributedString, at range: NSRange) {
+        guard shouldChangeText(in: range, replacementString: text.string) else { return }
+        textStorage?.replaceCharacters(in: range, with: text)
+        didChangeText()
+        setSelectedRange(NSRange(location: range.location + text.length, length: 0))
+        scrollRangeToVisible(selectedRange())
+    }
+
+    // MARK: Copiar (⌘C, ⌘X e arrastar)
+
+    private var selectedText: NSAttributedString { attributedString().attributedSubstring(from: selectedRange()) }
+
+    /// Uma imagem sozinha é copiada como imagem, para colar em qualquer app.
+    override var writablePasteboardTypes: [NSPasteboard.PasteboardType] {
+        guard selectedText.hasImages else { return super.writablePasteboardTypes }
+        return [Self.noteType] + (selectedRange().length == 1 ? [.png] : super.writablePasteboardTypes)
+    }
+
+    override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let text = selectedText
+        guard text.hasImages else { return super.writeSelection(to: pboard, type: type) }
+        switch type {
+        case Self.noteType:
+            guard let data = text.rtfd(from: NSRange(location: 0, length: text.length), documentAttributes: [:])
+            else { return false }
+            return pboard.setData(data, forType: type)
+        case .png:
+            guard let image = image(at: selectedRange().location), let data = image.fileWrapper?.regularFileContents,
+                  let png = NoteImage.fileName(image).lowercased().hasSuffix(".png")
+                    ? data : NSImage(data: data)?.tiffRepresentation.flatMap(NoteImage.png)
+            else { return false }
+            return pboard.setData(png, forType: type)
+        case .string, Self.oldStringType:
+            return pboard.setString(text.withoutImages.string, forType: type)
+        default:
+            return super.writeSelection(to: pboard, type: type)
+        }
+    }
+
+    override var readablePasteboardTypes: [NSPasteboard.PasteboardType] { [Self.noteType] + super.readablePasteboardTypes }
+
+    override func readSelection(from pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        guard type == Self.noteType else { return super.readSelection(from: pboard, type: type) }
+        guard let data = pboard.data(forType: type), let text = NSAttributedString(rtfd: data, documentAttributes: nil)
+        else { return false }
+        insert(text, at: selectedRange())
+        return true
+    }
+
+    // MARK: Soltar
+
+    override var acceptableDragTypes: [NSPasteboard.PasteboardType] {
+        super.acceptableDragTypes + [Self.noteType, .fileURL, .png, .tiff]
+    }
+
+    /// O NSTextView recusa imagem que não seja arquivo (arrastada de um navegador, por exemplo).
+    private func accepting(_ operation: NSDragOperation, _ sender: NSDraggingInfo) -> NSDragOperation {
+        operation.isEmpty && NoteImage.canRead(from: sender.draggingPasteboard) ? .copy : operation
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        accepting(super.draggingEntered(sender), sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        accepting(super.draggingUpdated(sender), sender)
+    }
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let dragged = sender.draggingPasteboard
+        guard dragged.availableType(from: [Self.noteType]) == nil else { return super.performDragOperation(sender) }
         let options: [NSPasteboard.ReadingOptionKey: Any] = [
             .urlReadingFileURLsOnly: true,
-            .urlReadingContentsConformToTypes: [UTType.plainText.identifier, UTType.rtf.identifier],
+            .urlReadingContentsConformToTypes: [UTType.plainText, .rtf, .rtfd].map(\.identifier),
         ]
-        let urls = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
-        guard !urls.isEmpty, let onDropFiles else { return super.performDragOperation(sender) }
-        onDropFiles(urls)
+        let urls = dragged.readObjects(forClasses: [NSURL.self], options: options) as? [URL] ?? []
+        let images = NoteImage.read(from: dragged)
+        guard !urls.isEmpty || images != nil else { return super.performDragOperation(sender) }
+        if let images {
+            let index = characterIndexForInsertion(at: convert(sender.draggingLocation, from: nil))
+            insert(images, at: NSRange(location: index, length: 0))
+        }
+        if !urls.isEmpty { onDropFiles?(urls) }
         return true
+    }
+
+    // MARK: Imagem sob o mouse
+
+    func image(at index: Int) -> NSTextAttachment? {
+        guard let storage = textStorage, index < storage.length else { return nil }
+        return storage.attribute(.attachment, at: index, effectiveRange: nil) as? NSTextAttachment
+    }
+
+    func imageIndex(at event: NSEvent) -> Int? {
+        guard let lm = layoutManager, let container = textContainer, lm.numberOfGlyphs > 0 else { return nil }
+        let origin = textContainerOrigin
+        var point = convert(event.locationInWindow, from: nil)
+        point.x -= origin.x
+        point.y -= origin.y
+        let glyph = lm.glyphIndex(for: point, in: container)
+        let index = lm.characterIndexForGlyph(at: glyph)
+        let rect = lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        return rect.contains(point) && image(at: index) != nil ? index : nil
     }
 }

@@ -16,13 +16,15 @@ enum NoteFormat {
     ]
 
     /// Reduz os atributos ao que o Bloquinho usa: fonte padrão (com ou sem negrito) e uma cor da paleta.
-    /// Fundo, outras fontes e outras cores (de texto colado de fora) voltam ao padrão.
+    /// Fundo, outras fontes e outras cores (de texto colado de fora) voltam ao padrão. Imagens ficam.
     static func clean(_ attrs: [NSAttributedString.Key: Any]) -> [NSAttributedString.Key: Any] {
         let fm = NSFontManager.shared
         let bold = (attrs[.font] as? NSFont).map { fm.traits(of: $0).contains(.boldFontMask) } ?? false
         let font = bold ? fm.convert(defaultFont, toHaveTrait: .boldFontMask) : defaultFont
         let color = (attrs[.foregroundColor] as? NSColor).flatMap(paletteColor) ?? .black
-        return [.font: font, .foregroundColor: color]
+        var result: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: color]
+        result[.attachment] = attrs[.attachment]
+        return result
     }
 
     /// A cor da paleta igual a `color` (comparando em sRGB, pois a cor muda de espaço ao passar pelo RTF).

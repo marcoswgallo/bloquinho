@@ -8,7 +8,8 @@ Você abre, escreve e fecha. Na próxima vez, está tudo lá, sem precisar salva
 - **Abas**: cada aba é uma anotação diferente (⌘T abre uma nova).
 - **Salva sozinho**: ao fechar o app (botão vermelho ou ⌘Q) e abrir de novo, as abas voltam como estavam.
 - **Formatação leve**: negrito (⌘B), cores e marcadores (⇧⌘L). Texto colado de outros lugares entra limpo, sem a formatação de fora.
-- **Abrir e salvar arquivos**: abre `.txt` e `.rtf` (⌘O, ou arrastando o arquivo para a janela). Salva em `.rtf`, que guarda a formatação, ou em `.txt`, texto puro (⌘S e "Salvar como…").
+- **Imagens**: cole (⌘V) ou arraste uma imagem para dentro da nota. Para pegar de volta, clique nela com o botão direito: "Salvar imagem…" devolve o arquivo original.
+- **Abrir e salvar arquivos**: abre `.txt`, `.rtf` e `.rtfd` (⌘O, ou arrastando o arquivo para a janela). Salva em `.rtf`, que guarda a formatação, em `.txt`, texto puro, ou em `.rtfd`, que guarda também as imagens (⌘S e "Salvar como…").
 - **Números de linha** ao lado do texto e, no rodapé, a contagem de caracteres e palavras (da seleção, se houver).
 - **Localizar e substituir**: ⌘F, ⌥⌘F, ⌘G.
 - **Zoom**: ⌘+, ⌘− e ⌘0, ou a pinça no trackpad.

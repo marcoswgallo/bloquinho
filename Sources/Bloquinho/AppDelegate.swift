@@ -85,7 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func openNote(_ sender: Any?) {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.plainText, .rtf]
+        panel.allowedContentTypes = [.plainText, .rtf, .rtfd]
         panel.allowsMultipleSelection = true
         guard panel.runModal() == .OK else { return }
         open(panel.urls)
@@ -110,6 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private static func read(_ url: URL) -> NSAttributedString? {
+        if url.pathExtension.lowercased() == "rtfd" { return NSAttributedString(rtfdAt: url) }
         if url.pathExtension.lowercased() == "rtf" {
             return try? NSAttributedString(url: url, options: [.documentType: NSAttributedString.DocumentType.rtf],
                                            documentAttributes: nil)
